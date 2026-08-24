@@ -417,3 +417,95 @@ async def test_probe_invalid_config(hass):
     out = await probe_draft_quality(hass, client, _FIXTURE, 30, 0.2)
     assert out["passed"] is False
     assert "invalid" in out["note"]
+
+
+_DECLINE = {
+    "possible": False,
+    "reason": (
+        "The 'wait_template' service does not exist in Home Assistant. The "
+        "correct service to use for a delay is 'delay.template'."
+    ),
+    "alias": "",
+    "summary": "",
+    "explanation": "",
+}
+
+
+async def test_draft_pushes_back_on_bogus_decline(hass):
+    """The 0.12.7 live failure: the model declined over a delay it had
+    misremembered as a service. A decline is a claim, not a gate result —
+    it must be challenged, and the retry's draft is what the user gets."""
+    hass.states.async_set("binary_sensor.garage_door", "off")
+    hass.states.async_set("light.kitchen_lights", "off")
+    hass.states.async_set("sun.sun", "below_horizon")
+    await hass.async_block_till_done()
+
+    complete = _draft_result({"trigger": _TRIGGER, "action": _ACTION})
+    client = FakeClient(
+        drafts=[_DECLINE, complete],
+        fidelities=[{"faithful": True, "problems": []}],
+    )
+
+    draft = await draft_automation(
+        hass,
+        client,
+        "Alert my phone when the garage door opens, then delay 15 minutes",
+        source="test",
+        timeout_s=60,
+        temperature=0.2,
+    )
+
+    assert client.draft_calls == 2, "the decline must be challenged, not surfaced"
+    assert draft.config.get("trigger")
+
+
+async def test_draft_surfaces_decline_that_survives_pushback(hass):
+    """A genuine decline still reaches the user — with its own reason, not
+    the generic 'couldn't produce a valid automation' wrapper."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    hass.states.async_set("sun.sun", "below_horizon")
+    await hass.async_block_till_done()
+
+    genuine = {**_DECLINE, "reason": "no garage door entity in the inventory"}
+    client = FakeClient(drafts=[genuine, genuine, genuine])
+
+    with pytest.raises(HomeAssistantError) as err:
+        await draft_automation(
+            hass,
+            client,
+            "Turn on the kitchen light when the garage door opens",
+            source="test",
+            timeout_s=60,
+            temperature=0.2,
+        )
+
+    assert client.draft_calls == 3
+    assert str(err.value) == "no garage door entity in the inventory"
+
+
+async def test_draft_prefers_valid_config_over_late_decline(hass):
+    """A valid-but-fidelity-flagged draft outranks a later decline: never
+    discard a usable config to report a refusal."""
+    hass.states.async_set("binary_sensor.garage_door", "off")
+    hass.states.async_set("light.kitchen_lights", "off")
+    hass.states.async_set("sun.sun", "below_horizon")
+    await hass.async_block_till_done()
+
+    valid = _draft_result({"trigger": _TRIGGER, "action": _ACTION})
+    client = FakeClient(
+        drafts=[valid, _DECLINE, _DECLINE],
+        fidelities=[{"faithful": False, "problems": ["missing night check"]}],
+    )
+
+    draft = await draft_automation(
+        hass,
+        client,
+        "Turn on kitchen light when garage door opens after sunset",
+        source="test",
+        timeout_s=60,
+        temperature=0.2,
+    )
+
+    assert draft.config.get("trigger")
+    assert "fidelity check flagged" in draft.explanation

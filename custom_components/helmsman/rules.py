@@ -201,8 +201,20 @@ _WAIT_KEYS = ("delay", "wait_template", "wait_for_trigger")
 def rule_single_mode_with_waits(
     info: AutomationInfo, ctx: RuleContext
 ) -> list[Finding]:
-    """R007: default 'single' mode combined with delays/waits."""
+    """R007: default 'single' mode combined with delays/waits.
+
+    `max_exceeded: silent` is the documented way to say "dropping the
+    re-triggers is the point" — a re-alert cooldown (notify, then delay 15
+    minutes) is exactly this shape and is correct, not a mistake. Without
+    that carve-out the rule cannot tell a deliberate cooldown from an
+    accidental one, so an explicit `silent` suppresses the finding. Any
+    other value still lets Home Assistant log the overrun itself, so the
+    nudge stays useful there.
+    """
     if not info.raw_config or info.mode != "single":
+        return []
+    max_exceeded = info.raw_config.get("max_exceeded")
+    if isinstance(max_exceeded, str) and max_exceeded.lower() == "silent":
         return []
     actions = info.raw_config.get("action") or info.raw_config.get("actions")
     if actions is None:

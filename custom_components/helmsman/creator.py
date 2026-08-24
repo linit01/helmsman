@@ -97,6 +97,24 @@ itself — never an automation.* entity.)
   for day/night). NEVER invent an entity ID. If the request needs a device
   that is not in the inventory, set possible to false and explain what is
   missing in reason.
+- A device the request needs but the inventory lacks is the ONLY valid
+  reason to set possible to false. Never decline because you are unsure
+  how to express something in YAML — if a clause is hard, write your best
+  attempt and let the review gates correct it.
+- Delays and waits are ACTION KEYS, never service calls. To pause inside
+  actions, emit `delay: "00:15:00"` (HH:MM:SS). `wait_template:` waits for
+  a template to become true and `wait_for_trigger:` waits for an event —
+  also plain keys. There is NO `delay.template` service and NO
+  `wait_template` service; those names do not exist. A request to "wait"
+  or "delay for N minutes" is always expressible, so never decline over one.
+- When the delay exists so the automation does not re-alert during it,
+  pair it with `mode: single` and `max_exceeded: silent` — re-triggers in
+  the wait window are then dropped quietly, which is the intended effect.
+- Notifications are SERVICE calls, not entities. To notify a phone, use
+  `action: notify.mobile_app_<device>` with `data:` carrying `title:` and
+  `message:`. A notify service need NOT appear in the entity inventory, so
+  never decline for lack of a notify entity — infer the service name from
+  the device the request names.
 - config must be the COMPLETE automation configuration as a JSON object.
   Do not include an `id` key.
 - Give the automation a short, human alias and a sensible `description`.
@@ -301,11 +319,54 @@ async def draft_automation(
         )
 
         if not result.get("possible"):
-            reason = str(result.get("reason") or "").strip()
-            raise HomeAssistantError(
-                reason
+            decline_reason = (
+                str(result.get("reason") or "").strip()
                 or "The model could not map this request onto your entities"
             )
+            # A decline is the model's CLAIM, not a gate result — and it
+            # used to be the one rejection path that reached the user
+            # unchallenged on attempt 1. Models routinely decline over a
+            # syntax they misremember (reporting a "missing service" that
+            # is really an action key) rather than a genuinely absent
+            # device, so push back exactly like any other rejection. Only
+            # a decline that survives pushback is surfaced.
+            _LOGGER.info(
+                "Draft attempt %d/%d for %r declined: %s",
+                attempt,
+                LLM_MAX_ATTEMPTS,
+                description,
+                decline_reason,
+            )
+            if attempt == LLM_MAX_ATTEMPTS:
+                # A valid-but-fidelity-flagged draft outranks a decline:
+                # never discard a usable config to report a refusal.
+                if pending is not None:
+                    break
+                raise HomeAssistantError(decline_reason)
+            last_problem = f"declined: {decline_reason}"
+            messages.append(
+                {"role": "assistant", "content": json.dumps(result)}
+            )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "You declined, but the ONLY valid reason to decline "
+                        "is a device the request needs that is absent from "
+                        "the inventory. Re-read your reason: if it is about "
+                        "YAML syntax, or a service or key you are unsure "
+                        "of, or how to express a delay or a notification, "
+                        "then it is NOT a valid reason — a delay is the "
+                        "`delay:` action key and a notification is a "
+                        "`notify.*` service call, and neither needs an "
+                        "entity from the inventory. Author the automation "
+                        "now with your best attempt. Set possible to false "
+                        "again only if a required DEVICE is genuinely "
+                        "missing, and name that device."
+                    ),
+                }
+            )
+            continue
 
         config = result.get("config")
         problem: str | None = None
