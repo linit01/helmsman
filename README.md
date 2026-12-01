@@ -33,6 +33,8 @@ Updates ship as [GitHub releases](https://github.com/linit01/helmsman/releases);
 
 Error and Warning findings appear at the top of the Helmsman panel under **Needs attention**, right next to the tools that fix them (as of 0.9 Helmsman no longer publishes to Settings → Repairs — fixing happens where the fixes live). The full list including info findings is in the panel's Findings table and on `sensor.helmsman_findings`.
 
+A **disabled** automation is switched off on purpose, so (since 0.12.10) its findings are left alone: they do not appear under **Needs attention** and do not count toward the sidebar badge — they show only in the Findings table, marked `disabled`. Helmsman also skips disabled automations in the AI review pass and the deterministic fixes. Re-enable the automation and it audits normally again.
+
 ## Requirements
 
 | Requirement | Needed for | Notes |
