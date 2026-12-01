@@ -140,3 +140,18 @@ class AuditReport:
     def count(self, severity: Severity) -> int:
         """Number of findings at a given severity."""
         return sum(1 for f in self.findings if f.severity is severity)
+
+    def attention_count(self) -> int:
+        """Error/warning findings on ENABLED automations — the number the
+        sidebar badge shows and the panel's "Needs attention" count.
+
+        Disabled automations are switched off on purpose, so their
+        findings are surfaced in the full list but never counted here:
+        the badge is meant to track what the user can act on now.
+        """
+        return sum(
+            1
+            for f in self.findings
+            if f.severity in (Severity.ERROR, Severity.WARNING)
+            and f.automation_enabled
+        )

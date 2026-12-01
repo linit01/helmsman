@@ -339,7 +339,10 @@ class HelmsmanPanel extends HTMLElement {
     const bench = r ? r.benchmark : null;
     const benchRunning = !!(r && r.benchmark_in_progress);
     const stranded = r && r.stranded ? r.stranded : [];
-    const attention = findings.filter((f) => f.severity !== "info");
+    // Disabled automations are switched off on purpose — their findings
+    // stay in the full Findings list (badged) but never count as "needs
+    // attention", which must reflect only what the user can act on now.
+    const attention = findings.filter((f) => f.severity !== "info" && f.enabled !== false);
     const ollamaOk = !!(r && r.ollama_configured);
 
     this.shadowRoot.innerHTML = `<style>${STYLES}</style>
@@ -389,12 +392,12 @@ class HelmsmanPanel extends HTMLElement {
                  <tr><th>Severity</th><th>Automation</th><th>Problem</th></tr>
                  ${attention.map((f) => `<tr>
                    <td><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span></td>
-                   <td>${esc(f.alias)}${f.enabled === false ? `<span class="badge disabled">disabled</span>` : ""}</td>
+                   <td>${esc(f.alias)}</td>
                    <td>${esc(f.summary)}</td>
                  </tr>`).join("")}
                </table>
                <div style="padding: 10px 16px 12px; font-size: 13px; color: var(--secondary-text-color);">
-                 Fix these right here: deprecated syntax arrives as a ready-made suggestion below after each audit, missing entities get replace/rewrite options under Stranded automations, and <b>Review flagged</b> (top right) asks the AI to repair the rest. Unavailable entities usually mean a device is offline — check its battery or power. "Registered but not loaded" means the entity exists but its integration is down or still starting — reload it in Devices &amp; Services; the automation itself is fine. Findings marked <b>disabled</b> belong to automations you switched off — Helmsman leaves these alone and will not try to repair them until you re-enable them.
+                 Fix these right here: deprecated syntax arrives as a ready-made suggestion below after each audit, missing entities get replace/rewrite options under Stranded automations, and <b>Review flagged</b> (top right) asks the AI to repair the rest. Unavailable entities usually mean a device is offline — check its battery or power. "Registered but not loaded" means the entity exists but its integration is down or still starting — reload it in Devices &amp; Services; the automation itself is fine. Automations you've switched off are not listed here — their findings appear under <b>Findings</b> below, marked <b>disabled</b>, and Helmsman leaves them alone until you re-enable them.
                </div>
              </div>`
           : ""}

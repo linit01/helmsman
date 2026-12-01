@@ -11,6 +11,7 @@ from custom_components.helmsman.coordinator import (
     _benchmark_sort_key,
 )
 from custom_components.helmsman.models import (
+    AuditReport,
     AutomationInfo,
     Finding,
     Severity,
@@ -72,13 +73,14 @@ def _automation(entity_id: str, state: str) -> AutomationInfo:
     )
 
 
-def _warning(entity_id: str) -> Finding:
+def _warning(entity_id: str, enabled: bool = True) -> Finding:
     return Finding(
         rule_id="unavailable_entity",
         severity=Severity.WARNING,
         automation_entity_id=entity_id,
         alias=entity_id,
         summary="References unavailable entity",
+        automation_enabled=enabled,
     )
 
 
@@ -95,6 +97,30 @@ def test_review_targets_skip_disabled_automations():
 
     assert [t.entity_id for t in targets] == ["automation.enabled"]
     assert skipped == 1
+
+
+def test_attention_count_excludes_disabled_and_info():
+    """The sidebar badge / "Needs attention" count tracks only what the
+    user can act on now: error/warning findings on ENABLED automations.
+    Disabled automations' findings are surfaced elsewhere but not counted."""
+    info = Finding(
+        rule_id="never_triggered",
+        severity=Severity.INFO,
+        automation_entity_id="automation.info",
+        alias="info",
+        summary="never triggered",
+    )
+    report = AuditReport(
+        findings=[
+            _warning("automation.enabled_a", enabled=True),
+            _warning("automation.enabled_b", enabled=True),
+            _warning("automation.disabled", enabled=False),
+            info,
+        ]
+    )
+    assert report.attention_count() == 2
+    # count() is unchanged: it still totals a severity across all findings.
+    assert report.count(Severity.WARNING) == 3
 
 
 def test_review_targets_ignore_info_only_findings():

@@ -236,10 +236,10 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
 
         await self._async_hold_deterministic_fixes(automations, findings)
 
-        async_update_sidebar_count(
-            self.hass,
-            report.count(Severity.ERROR) + report.count(Severity.WARNING),
-        )
+        # Count only findings on enabled automations — a disabled
+        # automation is switched off on purpose and is not something to
+        # fix, so it must not inflate the sidebar badge.
+        async_update_sidebar_count(self.hass, report.attention_count())
 
         suppress = self._suppress_auto_review
         self._suppress_auto_review = False
