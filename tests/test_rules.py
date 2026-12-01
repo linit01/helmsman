@@ -10,6 +10,7 @@ from custom_components.helmsman.models import AutomationInfo
 from custom_components.helmsman.rules import (
     RuleContext,
     rule_single_mode_with_waits,
+    run_rules,
 )
 
 
@@ -95,3 +96,45 @@ def test_r007_finds_waits_in_legacy_action_key():
         _info({"action": [{"wait_template": "{{ true }}"}]}), _ctx()
     )
     assert len(findings) == 1
+
+
+def _unavailable_info(state: str) -> AutomationInfo:
+    """A fan automation whose only referenced device is powered off."""
+    return AutomationInfo(
+        entity_id="automation.mushroom_dark_tent_fan",
+        alias="Mushroom Dark tent Fan automation",
+        automation_id="2",
+        state=state,
+        last_triggered=None,
+        mode="single",
+        raw_config={
+            "triggers": [{"trigger": "state", "entity_id": "fan.dark_tent"}],
+            "actions": [{"action": "fan.turn_on", "target": {"entity_id": "fan.dark_tent"}}],
+        },
+        referenced_entities={"fan.dark_tent"},
+    )
+
+
+def _unavailable_ctx() -> RuleContext:
+    return RuleContext(
+        known_entity_ids={"fan.dark_tent"},
+        unavailable_entity_ids={"fan.dark_tent"},
+        now=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        stale_days=30,
+    )
+
+
+def test_run_rules_tags_enabled_automation_findings():
+    findings = run_rules([_unavailable_info("on")], _unavailable_ctx())
+    assert findings, "expected an unavailable-entity finding"
+    assert all(f.automation_enabled for f in findings)
+    assert all(f.as_dict()["enabled"] is True for f in findings)
+
+
+def test_run_rules_marks_disabled_automation_findings():
+    """A switched-off automation is flagged but tagged disabled, so the
+    repair passes leave it alone (the grow-tent fan is powered down)."""
+    findings = run_rules([_unavailable_info("off")], _unavailable_ctx())
+    assert findings, "disabled automations are still surfaced"
+    assert all(not f.automation_enabled for f in findings)
+    assert all(f.as_dict()["enabled"] is False for f in findings)

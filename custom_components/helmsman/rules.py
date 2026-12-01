@@ -6,7 +6,7 @@ returning zero or more Findings. Rules never mutate anything.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
@@ -251,9 +251,21 @@ ALL_RULES: tuple[RuleFunc, ...] = (
 def run_rules(
     automations: list[AutomationInfo], ctx: RuleContext
 ) -> list[Finding]:
-    """Run every rule against every automation."""
+    """Run every rule against every automation.
+
+    Each finding is tagged with whether its automation is currently
+    enabled (state "on"). Disabled automations are deliberately switched
+    off by the user, so the finding is still surfaced but the repair
+    passes leave it alone.
+    """
     findings: list[Finding] = []
     for info in automations:
+        enabled = info.state == "on"
         for rule in ALL_RULES:
-            findings.extend(rule(info, ctx))
+            for finding in rule(info, ctx):
+                findings.append(
+                    finding
+                    if enabled
+                    else replace(finding, automation_enabled=False)
+                )
     return findings

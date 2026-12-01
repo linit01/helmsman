@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
 
 class Severity(StrEnum):
@@ -29,13 +30,17 @@ class Finding:
     alias: str
     summary: str
     detail: str = ""
+    # Whether the automation this finding is about is currently enabled.
+    # A disabled automation is the user's explicit "leave this alone", so
+    # Helmsman surfaces the finding but does not try to repair it.
+    automation_enabled: bool = True
 
     @property
     def issue_id(self) -> str:
         """Stable ID for the Repairs issue registry."""
         return f"{self.rule_id}_{self.automation_entity_id}"
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, Any]:
         """Compact representation for sensor attributes."""
         return {
             "rule": self.rule_id,
@@ -43,6 +48,7 @@ class Finding:
             "automation": self.automation_entity_id,
             "alias": self.alias,
             "summary": self.summary,
+            "enabled": self.automation_enabled,
         }
 
 

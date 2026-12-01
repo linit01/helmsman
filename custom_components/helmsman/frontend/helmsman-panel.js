@@ -58,6 +58,9 @@ const STYLES = `
   .sev.error { background: rgba(219, 68, 55, 0.15); color: var(--error-color); }
   .sev.warning { background: rgba(244, 180, 0, 0.15); color: var(--warning-color, #b26a00); }
   .sev.info { background: rgba(66, 133, 244, 0.12); color: var(--info-color, var(--primary-color)); }
+  .badge.disabled { font-size: 11px; padding: 1px 8px; border-radius: 8px; margin-left: 6px;
+    text-transform: uppercase; background: var(--secondary-background-color);
+    color: var(--secondary-text-color); }
   .empty { padding: 20px; text-align: center; color: var(--secondary-text-color); }
   .describe-row { display: flex; gap: 8px; padding: 12px 16px; }
   .describe-row input { flex: 1; font: inherit; padding: 8px 10px; border-radius: 4px;
@@ -386,12 +389,12 @@ class HelmsmanPanel extends HTMLElement {
                  <tr><th>Severity</th><th>Automation</th><th>Problem</th></tr>
                  ${attention.map((f) => `<tr>
                    <td><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span></td>
-                   <td>${esc(f.alias)}</td>
+                   <td>${esc(f.alias)}${f.enabled === false ? `<span class="badge disabled">disabled</span>` : ""}</td>
                    <td>${esc(f.summary)}</td>
                  </tr>`).join("")}
                </table>
                <div style="padding: 10px 16px 12px; font-size: 13px; color: var(--secondary-text-color);">
-                 Fix these right here: deprecated syntax arrives as a ready-made suggestion below after each audit, missing entities get replace/rewrite options under Stranded automations, and <b>Review flagged</b> (top right) asks the AI to repair the rest. Unavailable entities usually mean a device is offline — check its battery or power. "Registered but not loaded" means the entity exists but its integration is down or still starting — reload it in Devices &amp; Services; the automation itself is fine.
+                 Fix these right here: deprecated syntax arrives as a ready-made suggestion below after each audit, missing entities get replace/rewrite options under Stranded automations, and <b>Review flagged</b> (top right) asks the AI to repair the rest. Unavailable entities usually mean a device is offline — check its battery or power. "Registered but not loaded" means the entity exists but its integration is down or still starting — reload it in Devices &amp; Services; the automation itself is fine. Findings marked <b>disabled</b> belong to automations you switched off — Helmsman leaves these alone and will not try to repair them until you re-enable them.
                </div>
              </div>`
           : ""}
@@ -508,7 +511,7 @@ class HelmsmanPanel extends HTMLElement {
                 <tr><th>Severity</th><th>Automation</th><th>Rule</th><th>Summary</th></tr>
                 ${findings.map((f) => `<tr>
                   <td><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span></td>
-                  <td>${esc(f.alias)}</td>
+                  <td>${esc(f.alias)}${f.enabled === false ? `<span class="badge disabled">disabled</span>` : ""}</td>
                   <td>${esc(f.rule)}</td>
                   <td>${esc(f.summary)}</td>
                 </tr>`).join("")}

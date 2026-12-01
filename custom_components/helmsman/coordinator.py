@@ -265,6 +265,26 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
 
         return report
 
+    @staticmethod
+    def _select_review_targets(
+        automations: list[AutomationInfo], findings: list[Finding]
+    ) -> tuple[list[AutomationInfo], int]:
+        """Enabled automations with ERROR/WARNING findings, and how many
+        flagged automations were skipped for being disabled.
+
+        Disabled automations are switched off on purpose, so their
+        findings are surfaced but never auto-repaired. A user can still
+        rewrite a stranded disabled automation by hand.
+        """
+        flagged_ids = {
+            f.automation_entity_id
+            for f in findings
+            if f.severity in (Severity.ERROR, Severity.WARNING)
+        }
+        flagged = [a for a in automations if a.entity_id in flagged_ids]
+        targets = [a for a in flagged if a.state == "on"]
+        return targets, len(flagged) - len(targets)
+
     async def _async_review_flagged(
         self,
         automations: list[AutomationInfo],
@@ -272,12 +292,12 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
         known_entity_ids: set[str],
     ) -> None:
         """Review automations with ERROR/WARNING findings (background)."""
-        flagged_ids = {
-            f.automation_entity_id
-            for f in findings
-            if f.severity in (Severity.ERROR, Severity.WARNING)
-        }
-        targets = [a for a in automations if a.entity_id in flagged_ids]
+        targets, skipped = self._select_review_targets(automations, findings)
+        if skipped:
+            _LOGGER.debug(
+                "LLM review skipped %d disabled automation(s) with findings",
+                skipped,
+            )
         if len(targets) > MAX_REVIEWS_PER_PASS:
             _LOGGER.info(
                 "LLM review capped at %d of %d flagged automations this "
@@ -590,6 +610,10 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
         }
         for info in automations:
             if info.entity_id not in flagged or not info.raw_config:
+                continue
+            # A disabled automation is switched off on purpose — surface
+            # the finding, but do not hold a fix for it.
+            if info.state != "on":
                 continue
             existing = self.suggestions.get(info.entity_id)
             if existing and existing.model != DETERMINISTIC_MODEL:

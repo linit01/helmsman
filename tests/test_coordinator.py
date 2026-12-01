@@ -6,7 +6,15 @@ disciplined one, which is how an 8B that needs the fixer safety net got
 recommended over qwen2.5-coder.
 """
 
-from custom_components.helmsman.coordinator import _benchmark_sort_key
+from custom_components.helmsman.coordinator import (
+    HelmsmanCoordinator,
+    _benchmark_sort_key,
+)
+from custom_components.helmsman.models import (
+    AutomationInfo,
+    Finding,
+    Severity,
+)
 
 
 def _result(model, clean, passed, repairs, avg, completed=3, error=None):
@@ -50,3 +58,59 @@ def test_speed_is_last_tiebreak():
     fast = _result("fast", clean=3, passed=3, repairs=0, avg=8.0)
     ranked = sorted([slow, fast], key=_benchmark_sort_key)
     assert ranked[0]["model"] == "fast"
+
+
+def _automation(entity_id: str, state: str) -> AutomationInfo:
+    return AutomationInfo(
+        entity_id=entity_id,
+        alias=entity_id,
+        automation_id="1",
+        state=state,
+        last_triggered=None,
+        mode="single",
+        raw_config={"triggers": [], "actions": []},
+    )
+
+
+def _warning(entity_id: str) -> Finding:
+    return Finding(
+        rule_id="unavailable_entity",
+        severity=Severity.WARNING,
+        automation_entity_id=entity_id,
+        alias=entity_id,
+        summary="References unavailable entity",
+    )
+
+
+def test_review_targets_skip_disabled_automations():
+    """A disabled automation with a WARNING is surfaced but not a review
+    target — Helmsman does not try to repair what the user switched off."""
+    enabled = _automation("automation.enabled", "on")
+    disabled = _automation("automation.disabled", "off")
+    findings = [_warning("automation.enabled"), _warning("automation.disabled")]
+
+    targets, skipped = HelmsmanCoordinator._select_review_targets(
+        [enabled, disabled], findings
+    )
+
+    assert [t.entity_id for t in targets] == ["automation.enabled"]
+    assert skipped == 1
+
+
+def test_review_targets_ignore_info_only_findings():
+    """Only ERROR/WARNING findings make an automation a review target."""
+    auto = _automation("automation.info_only", "on")
+    info = Finding(
+        rule_id="never_triggered",
+        severity=Severity.INFO,
+        automation_entity_id="automation.info_only",
+        alias="info_only",
+        summary="Enabled but never triggered",
+    )
+
+    targets, skipped = HelmsmanCoordinator._select_review_targets(
+        [auto], [info]
+    )
+
+    assert targets == []
+    assert skipped == 0
