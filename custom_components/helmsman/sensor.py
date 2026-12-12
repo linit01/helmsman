@@ -56,7 +56,7 @@ class HelmsmanFindingsSensor(
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry_id)},
             "name": "Helmsman",
-            "manufacturer": "Beacon Ecosystem",
+            "manufacturer": "linit01",
             "model": "Automation Auditor",
         }
 
@@ -106,7 +106,7 @@ class HelmsmanSuggestionsSensor(
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry_id)},
             "name": "Helmsman",
-            "manufacturer": "Beacon Ecosystem",
+            "manufacturer": "linit01",
             "model": "Automation Auditor",
         }
 

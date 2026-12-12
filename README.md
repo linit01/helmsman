@@ -1,12 +1,12 @@
 # Helmsman
 
-**AI-assisted automation helper for Home Assistant.** Helmsman audits your existing automations, surfaces problems in its panel with fixes attached, proposes LLM-generated improvements and brand-new automations you can apply with one click — no copy-paste, powered by local Ollama. It even benchmarks your Ollama server's models against your own automations and recommends the best one.
+**AI-assisted automation helper for Home Assistant.** Helmsman audits your existing automations, surfaces problems in its panel with fixes attached, proposes LLM-generated improvements and brand-new automations you can apply with one click — no copy-paste, powered by local Ollama. It even benchmarks the models on your Ollama server and recommends the best one.
 
-> Part of the Beacon Ecosystem. See `docs/ADR-001` for the architecture decision record.
+> See [`docs/ADR-001`](docs/ADR-001-helmsman-ai-automation-helper.md) for the architecture decision record.
 
 ## Status
 
-All four planned milestones are implemented; current releases harden them based on real-world use. Writes happen **only** on explicit approval in the panel, always behind a config snapshot, and only to `automations.yaml`.
+All four planned milestones are implemented; later releases add deterministic fixes and harden the AI pipeline based on real-world use. Writes happen **only** on explicit approval in the panel, always behind a config snapshot, and only to `automations.yaml`.
 
 | Milestone | Scope | Status |
 |-----------|-------|--------|
@@ -15,8 +15,11 @@ All four planned milestones are implemented; current releases harden them based 
 | MVP-3 | Approval panel, snapshot/apply/rollback | Done |
 | MVP-4 | New-automation creation: describe-it box + proactive suggestions, same validation/approval flow | Done |
 | 0.4.x–0.5.x | Hardening: visible review progress and per-automation outcomes, auto-tuned LLM timeouts from measured model speed, model benchmark with recommendation | Done |
+| 0.6.x–0.9.x | Self-correcting reviews and drafts (rejections fed back to the model), stranded-automation tools (replace / rewrite / disable), deterministic (no-AI) fixes for deprecated syntax, findings moved from Repairs into the panel | Done |
+| 0.10.x–0.12.x | Unloaded vs missing entities told apart, fidelity gate (drafts must implement the whole request), benchmark on fixed sample requests, disabled automations left alone | Done |
+| 0.13.x | Entity states in the model's inventory, `numeric_state` unavailable guard, review decline reasons, boot audit waits for devices to settle | Done |
 
-Updates ship as [GitHub releases](https://github.com/linit01/helmsman/releases); HACS surfaces them as standard update entities in **Settings → Updates**, with the release notes shown in the update dialog.
+Updates ship as [GitHub releases](https://github.com/linit01/helmsman/releases); the Marketplace (HACS on Home Assistant before 2026.11) surfaces them as standard update entities in **Settings → Updates**, with the release notes shown in the update dialog.
 
 ## Rules
 
@@ -40,7 +43,7 @@ A **disabled** automation is switched off on purpose, so (since 0.12.10) its fin
 | Requirement | Needed for | Notes |
 |-------------|-----------|-------|
 | Home Assistant 2025.1+ | Everything | The in-panel brand icon needs 2026.3+ |
-| [HACS](https://hacs.xyz/docs/use/download/download/) | Installation | Or copy the folder manually (below) |
+| Settings → Marketplace (HA 2026.11+) or [HACS](https://hacs.xyz/docs/use/download/download/) (older HA) | Installation | Or copy the folder manually (below) |
 | [Ollama](https://ollama.com) server on your LAN | AI features only | Reviews, rewrites, drafts, and the model benchmark |
 
 **Without Ollama, Helmsman still works**: rules-based audits, the panel's Needs attention and Findings sections, the stranded-automation replace/disable tools, and the panel all function with the Ollama URL left blank. The AI features light up the moment you point Helmsman at a server.
@@ -51,7 +54,7 @@ A **disabled** automation is switched off on purpose, so (since 0.12.10) its fin
 2. **Pull a coder-class model** — automation configs are code, so coder models do best. From the [model library](https://ollama.com/library):
    - `ollama pull qwen2.5-coder:7b` — good starting point, runs in ~8 GB of RAM/VRAM
    - `ollama pull qwen2.5-coder:14b` — better quality, ~16 GB
-   - Have several pulled? Helmsman's built-in benchmark tests them against your own automations and recommends one.
+   - Have several pulled? Helmsman's built-in benchmark tests them on the same sample requests and recommends one.
 3. **Expose Ollama to your network** — by default it listens only on `localhost`, so Home Assistant on another machine cannot reach it. Set `OLLAMA_HOST=0.0.0.0` per the [Ollama FAQ](https://github.com/ollama/ollama/blob/main/docs/faq.md#how-do-i-configure-ollama-server) (systemd override on Linux, `launchctl setenv` on macOS).
 4. **Verify from another machine**: `curl http://<ollama-host>:11434/api/tags` should return your model list. That same URL (without `/api/tags`) is what you enter in Helmsman's configuration.
 
@@ -61,7 +64,17 @@ All inference stays on your LAN — no automation data leaves your network.
 
 **Install on a test HA instance first.** Helmsman is read-only until you approve a change in the panel, but it is new code touching automation internals.
 
-### HACS (custom repository)
+### Marketplace (Home Assistant 2026.11+)
+
+Home Assistant 2026.11 replaced HACS with the built-in **Settings → Marketplace**; existing HACS installs and custom repositories migrate automatically.
+
+1. Settings → **Marketplace** (accept the one-time community-content notice on first visit)
+2. If Helmsman isn't listed, add `https://github.com/linit01/helmsman` as a custom repository, category *Integration*
+3. Open **Helmsman** → **Download**
+4. Restart Home Assistant when prompted
+5. Settings → Devices & Services → Add Integration → **Helmsman**
+
+### HACS (Home Assistant before 2026.11)
 
 1. HACS → ⋮ (top right) → Custom repositories
 2. Add `https://github.com/linit01/helmsman`, category *Integration*
@@ -88,7 +101,7 @@ Since Home Assistant 2026.3, custom integrations ship their own brand icons: the
 
 ## Usage
 
-- Audits run automatically on the configured interval and once at startup.
+- Audits run automatically on the configured interval, and once about 3 minutes after Home Assistant starts (so devices that connect late aren't flagged as unavailable).
 - Run one on demand: **Developer Tools → Actions → `helmsman.run_audit`**.
 - Findings: the panel's **Needs attention** section (errors/warnings) and Findings table, plus `sensor.helmsman_findings` (counts in state, details in attributes).
 - With Ollama configured, automations flagged with errors/warnings are reviewed in the background after each **scheduled** audit (up to 10 per pass). Startup and manual audits (panel button, run_audit service) are rules-only — automatic reviews follow the schedule; start one yourself with Review flagged whenever you like. Proposals appear on `sensor.helmsman_suggestions` — the proposed YAML is in the attributes.
@@ -101,7 +114,7 @@ Since Home Assistant 2026.3, custom integrations ship their own brand icons: the
   - Drafts with a `numeric_state` trigger get an extra condition that ignores runs where the sensor is coming back from `unavailable`/`unknown` — otherwise a sensor blipping `0 → unavailable → 0` fires the automation by mistake.
 - **Helmsman noticed**: after each audit, a registry scan flags motion sensors that share an area with lights but aren't referenced by any automation. Motion sensors that belong to camera devices are labeled *camera motion* and sorted after standalone sensors — still offered (camera-driven outdoor lighting is a real pattern), just not ahead of dedicated PIRs. **Draft it** feeds the suggested wording through the same draft pipeline; **Dismiss** is remembered permanently.
 - **Stranded automations** (panel): automations referencing entities that no longer exist get a card with three ways forward — pick replacement entities from same-domain dropdowns (applied through snapshot/rollback), **Rewrite with AI** (the model redesigns the automation around currently available entities and the result arrives as a normal diff suggestion), or **Disable** the automation in one click.
-- **Model benchmark** (panel, Model section): Helmsman lists the models on your Ollama server, ranks the plausible candidates (coder-class preferred, embedding/vision models excluded, current model always included), and benchmarks up to four against a sample of your own automations — smallest flagged plus median size. The results table shows measured speed, valid-proposal rate, and average time per automation, badges the recommended winner, and a **Use** button switches models in one click (the integration reloads; results survive). Point the URL at a different Ollama server and re-run to compare hardware the same way.
+- **Model benchmark** (panel, Model section): Helmsman lists the models on your Ollama server, ranks the plausible candidates (coder-class preferred, embedding/vision models excluded, current model always included), and benchmarks up to four on a fixed set of sample requests (sun conditions, time + weekday conditions, numeric triggers) with synthetic entities, each drafted twice — so results are comparable across models and across installs. The recommendation favors drafts that are valid on the first try, then drafts valid after a retry, then fewer retries, then speed. The results table shows these counts and the average time per draft, badges the recommended winner, and a **Use** button switches models in one click (the integration reloads; results survive). Point the URL at a different Ollama server and re-run to compare hardware the same way.
 
 - **Deterministic fixes, no AI needed**: deprecated-syntax findings (`service:` → `action:`, trigger `platform:` → `trigger:`) are fixed by the rules engine directly — the corrected config appears as a suggestion right after the audit, marked "deterministic rules — no AI", validated like everything else, applied through the same approve/snapshot/rollback flow.
 
@@ -121,6 +134,7 @@ Rejections aren't silent: the reason (including HA's validation error text) appe
 
 GitHub Actions runs three jobs on every push and weekly on a schedule: **contract tests** (pytest against both the current Home Assistant release and the beta channel — asserting the internal surfaces Helmsman relies on: config validator call, `raw_config` access, panel registration), **hassfest**, and **HACS validation**. The weekly schedule is the early-warning system: it fails while a breaking HA change is still in beta, before any user updates.
 
+### Internals
 
 - Raw automation configs are read in-process from the automation entity component (`raw_config`) — the same config the built-in automation editor operates on. If that internal surface moves in a future HA release, the collector degrades gracefully to state-based rules only and logs a warning.
 - Rules are pure functions (`rules.py`) with no HA imports; run the unit assertions with plain Python.
