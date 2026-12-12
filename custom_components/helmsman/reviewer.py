@@ -250,6 +250,26 @@ async def ha_validation_error(
     return str(error) if error else str(status)
 
 
+_MAX_DECLINE_REASON_CHARS = 300
+
+
+def _decline_reason(result: dict) -> str:
+    """The model's own words for why it proposed nothing, trimmed.
+
+    Without this the panel showed only "suggested no changes", hiding
+    whether the model judged the automation fine or gave up (e.g. a
+    rewrite naming the missing device). Prefers the explanation, falls
+    back to the summary; collapses whitespace and caps the length.
+    """
+    for key in ("explanation", "summary"):
+        text = " ".join(str(result.get(key) or "").split())
+        if text:
+            if len(text) > _MAX_DECLINE_REASON_CHARS:
+                text = text[: _MAX_DECLINE_REASON_CHARS - 1].rstrip() + "…"
+            return text
+    return ""
+
+
 async def review_automation(
     hass: HomeAssistant,
     client: OllamaClient,
@@ -309,12 +329,15 @@ async def review_automation(
 
         if not result.get("has_suggestion"):
             _LOGGER.debug("No suggestion for %s", info.entity_id)
+            reason = _decline_reason(result)
             if attempt == 1:
-                return None, "Model reviewed it and suggested no changes"
-            return None, (
+                note = "Model reviewed it and suggested no changes"
+                return None, f"{note}: {reason}" if reason else note
+            note = (
                 "Model withdrew its proposal after rejection "
                 f"({last_problem})"
             )
+            return None, f"{note} — model said: {reason}" if reason else note
 
         improved = result.get("improved_config")
         problem: str | None = None
