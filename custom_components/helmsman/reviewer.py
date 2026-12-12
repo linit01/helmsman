@@ -26,7 +26,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import dump as yaml_dump
 
-from .collector import extract_entity_references, relevant_entities
+from .collector import (
+    extract_entity_references,
+    inventory_lines,
+    relevant_entities,
+)
 from .const import LLM_MAX_ATTEMPTS
 from .fixers import sanitize_llm_config
 from .models import AutomationInfo, Finding, Suggestion
@@ -178,10 +182,7 @@ def build_user_prompt(
                     "Available entities that may relate to this "
                     "automation's intent:",
                 ]
-                parts += [
-                    f"- {entity_id}" + (f" ({name})" if name else "")
-                    for entity_id, name in inventory
-                ]
+                parts += inventory_lines(hass, inventory)
         parts += [
             "",
             "Rewrite this automation now to achieve its intent with "

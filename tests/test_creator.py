@@ -509,3 +509,41 @@ async def test_draft_prefers_valid_config_over_late_decline(hass):
 
     assert draft.config.get("trigger")
     assert "fidelity check flagged" in draft.explanation
+
+
+async def test_draft_adds_unavailable_guard_to_numeric_trigger(hass):
+    """New numeric_state drafts get the recovery-from-unavailable guard."""
+    hass.states.async_set("sensor.nws_alerts", "0")
+    hass.states.async_set("light.kitchen_lights", "off")
+    await hass.async_block_till_done()
+
+    result = _draft_result(
+        {
+            "triggers": [
+                {
+                    "trigger": "numeric_state",
+                    "entity_id": "sensor.nws_alerts",
+                    "below": 1,
+                }
+            ],
+            "conditions": [],
+            "actions": _ACTION,
+        }
+    )
+    client = FakeClient(
+        drafts=[result], fidelities=[{"faithful": True, "problems": []}]
+    )
+
+    draft = await draft_automation(
+        hass,
+        client,
+        "Turn on the kitchen light when the NWS alerts clear",
+        source="test",
+        timeout_s=60,
+        temperature=0.2,
+    )
+
+    guard = draft.config["conditions"][-1]
+    assert guard["condition"] == "template"
+    assert "unavailable" in guard["value_template"]
+    assert "unavailable" in draft.explanation

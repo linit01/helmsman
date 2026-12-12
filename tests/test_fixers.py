@@ -542,3 +542,66 @@ def test_normal_state_triggers_not_flagged():
         ]
     }
     assert never_matching_trigger_problem(config) is None
+
+
+# --- numeric_state unavailable guard (drafts only) -------------------------
+
+from custom_components.helmsman.fixers import (  # noqa: E402
+    add_numeric_state_unavailable_guard,
+)
+
+_NUMERIC_TRIGGER = {
+    "trigger": "numeric_state",
+    "entity_id": "sensor.nws_alerts",
+    "below": 1,
+}
+
+
+def test_guard_added_to_numeric_only_automation():
+    config = {"triggers": [_NUMERIC_TRIGGER], "actions": []}
+    out, added = add_numeric_state_unavailable_guard(config)
+    assert added
+    guard = out["conditions"][-1]
+    assert guard["condition"] == "template"
+    assert "trigger.from_state is not none" in guard["value_template"]
+    assert "trigger.platform" not in guard["value_template"]
+    assert "conditions" not in config, "input must not be mutated"
+
+
+def test_guard_scoped_to_numeric_runs_when_triggers_mixed():
+    config = {
+        "triggers": [_NUMERIC_TRIGGER, {"trigger": "time", "at": "07:00"}],
+        "conditions": [{"condition": "state", "entity_id": "x.y", "state": "on"}],
+        "actions": [],
+    }
+    out, added = add_numeric_state_unavailable_guard(config)
+    assert added
+    assert len(out["conditions"]) == 2
+    assert "trigger.platform != 'numeric_state'" in out["conditions"][-1]["value_template"]
+
+
+def test_guard_respects_legacy_singular_condition_key():
+    config = {
+        "trigger": {"platform": "numeric_state", "entity_id": "s.t", "above": 5},
+        "condition": {"condition": "state", "entity_id": "x.y", "state": "on"},
+        "action": [],
+    }
+    out, added = add_numeric_state_unavailable_guard(config)
+    assert added
+    assert "conditions" not in out
+    assert len(out["condition"]) == 2
+
+
+def test_guard_skipped_without_numeric_trigger():
+    config = {"triggers": [{"trigger": "state", "entity_id": "a.b"}], "actions": []}
+    out, added = add_numeric_state_unavailable_guard(config)
+    assert not added
+    assert out is config
+
+
+def test_guard_is_idempotent():
+    config = {"triggers": [_NUMERIC_TRIGGER], "actions": []}
+    once, _ = add_numeric_state_unavailable_guard(config)
+    twice, added = add_numeric_state_unavailable_guard(once)
+    assert not added
+    assert len(twice["conditions"]) == 1

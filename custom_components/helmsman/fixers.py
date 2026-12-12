@@ -566,3 +566,87 @@ def apply_syntax_fixes(config: dict) -> tuple[dict, list[str]]:
             f"key{'s' if platform_count != 1 else ''} to 'trigger:'"
         )
     return fixed, changes
+
+
+# A numeric_state trigger treats a non-numeric prior state (unavailable /
+# unknown) as "not matching", so a sensor blipping `0 -> unavailable -> 0`
+# is a fresh false->true crossing of `below: 1` and fires a phantom run.
+# HA's numeric_state trigger has no `not_from`, so the guard is a condition.
+_UNAVAILABLE_GUARD_ONLY = (
+    "{{ trigger.from_state is not none and trigger.from_state.state "
+    "not in ['unknown', 'unavailable'] }}"
+)
+_UNAVAILABLE_GUARD_MIXED = (
+    "{{ trigger.platform != 'numeric_state' or "
+    "(trigger.from_state is not none and trigger.from_state.state "
+    "not in ['unknown', 'unavailable']) }}"
+)
+
+
+def _is_numeric_state_trigger(trig: dict) -> bool:
+    return (
+        trig.get("trigger") == "numeric_state"
+        or trig.get("platform") == "numeric_state"
+    )
+
+
+def _has_unavailable_guard(conditions: list) -> bool:
+    """A template condition already checking the prior state's availability."""
+    for cond in conditions:
+        if isinstance(cond, str):
+            text = cond
+        elif isinstance(cond, dict):
+            text = str(cond.get("value_template") or "")
+        else:
+            continue
+        if "from_state" in text and "unavailable" in text:
+            return True
+    return False
+
+
+def add_numeric_state_unavailable_guard(config: Any) -> tuple[Any, bool]:
+    """Guard numeric_state triggers against recovery from unavailable.
+
+    Applied to NEW drafts only (never to a review of an existing
+    automation — that would change behavior the user did not ask about).
+    Adds one top-level template condition that blocks runs whose prior
+    state was unknown/unavailable/absent. When the automation also has
+    other trigger types, the guard applies only to numeric_state runs, so
+    time or event triggers (which have no from_state) still fire.
+
+    Returns (config, added). Idempotent: a config that already carries a
+    from_state/unavailable template condition is left untouched.
+    """
+    if not isinstance(config, dict):
+        return config, False
+    triggers = _iter_trigger_dicts(config)
+    numeric = [t for t in triggers if _is_numeric_state_trigger(t)]
+    if not numeric:
+        return config, False
+
+    key = "condition" if "condition" in config and "conditions" not in config else "conditions"
+    existing = config.get(key)
+    if existing is None:
+        conditions: list = []
+    elif isinstance(existing, list):
+        conditions = list(existing)
+    else:
+        conditions = [existing]
+    if _has_unavailable_guard(conditions):
+        return config, False
+
+    template = (
+        _UNAVAILABLE_GUARD_ONLY
+        if len(numeric) == len(triggers)
+        else _UNAVAILABLE_GUARD_MIXED
+    )
+    conditions.append(
+        {
+            "alias": "Ignore recovery from unavailable/unknown",
+            "condition": "template",
+            "value_template": template,
+        }
+    )
+    out = dict(config)
+    out[key] = conditions
+    return out, True

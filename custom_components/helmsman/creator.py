@@ -20,9 +20,17 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import dump as yaml_dump
 
-from .collector import extract_entity_references, relevant_entities
+from .collector import (
+    extract_entity_references,
+    inventory_lines,
+    relevant_entities,
+)
 from .const import LLM_MAX_ATTEMPTS
-from .fixers import never_matching_trigger_problem, sanitize_llm_config
+from .fixers import (
+    add_numeric_state_unavailable_guard,
+    never_matching_trigger_problem,
+    sanitize_llm_config,
+)
 from .models import Draft
 from .ollama import OllamaClient, OllamaError
 from .reviewer import ha_validation_error
@@ -115,6 +123,13 @@ itself — never an automation.* entity.)
   `message:`. A notify service need NOT appear in the entity inventory, so
   never decline for lack of a notify entity — infer the service name from
   the device the request names.
+- Inventory lines show each entity's CURRENT state (and unit, device
+  class, or valid options). Use that to learn what values the entity can
+  hold: a numeric state (e.g. `0`, `21.5 °C`) is a number — use a
+  `numeric_state` trigger with `above:`/`below:` for thresholds, never a
+  made-up word like "severe"; a select's `to:` must be one of its listed
+  options; a binary_sensor is `on`/`off`. The current value is a sample,
+  not the value to trigger on.
 - config must be the COMPLETE automation configuration as a JSON object.
   Do not include an `id` key.
 - Give the automation a short, human alias and a sensible `description`.
@@ -170,12 +185,10 @@ def build_draft_prompt(hass: HomeAssistant, description: str) -> str:
     parts = ["Request:", description.strip(), ""]
     if inventory:
         parts.append(
-            "Entity inventory (the ONLY entity IDs you may reference):"
+            "Entity inventory (the ONLY entity IDs you may reference), "
+            "with each entity's CURRENT state:"
         )
-        parts += [
-            f"- {entity_id}" + (f" ({name})" if name else "")
-            for entity_id, name in inventory
-        ]
+        parts += inventory_lines(hass, inventory)
     else:
         parts.append(
             "No entities matched this request. If you cannot express the "
@@ -377,6 +390,15 @@ async def draft_automation(
                     "Stripped %d null entries from draft config",
                     removed_nulls,
                 )
+            config, guarded = add_numeric_state_unavailable_guard(config)
+            if guarded:
+                result = dict(result)
+                result["explanation"] = (
+                    str(result.get("explanation") or "").strip()
+                    + "\n\nHelmsman added a condition so a sensor that drops "
+                    "to unavailable and comes back does not trigger this "
+                    "automation by mistake."
+                ).strip()
         if not isinstance(config, dict) or not _structure_ok(config):
             problem = (
                 "is not a complete automation (it needs both triggers "

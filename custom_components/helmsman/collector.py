@@ -113,6 +113,73 @@ def relevant_entities(
     return sorted(always) + matched
 
 
+# Domains whose state is a last-pressed/last-fired timestamp — noise to the
+# model, not a value it can trigger on.
+_TIMESTAMP_STATE_DOMAINS = frozenset({"button", "input_button", "scene", "event"})
+
+# Attributes that tell the model which values an entity can hold, keyed by
+# label. Lists are capped so a long select doesn't swamp the prompt.
+_DOMAIN_HINT_ATTRS: dict[str, tuple[str, ...]] = {
+    "select": ("options",),
+    "input_select": ("options",),
+    "number": ("min", "max"),
+    "input_number": ("min", "max"),
+    "climate": ("hvac_modes",),
+}
+_MAX_HINT_OPTIONS = 12
+_MAX_STATE_CHARS = 40
+
+
+def _format_hint_value(value: Any) -> str:
+    if isinstance(value, (list, tuple)):
+        items = [str(v) for v in value[:_MAX_HINT_OPTIONS]]
+        more = len(value) - len(items)
+        return "[" + ", ".join(items) + (f", +{more} more" if more > 0 else "") + "]"
+    return str(value)
+
+
+def entity_hint(hass: HomeAssistant, entity_id: str) -> str:
+    """Current state and value-domain attributes, as a short prompt hint.
+
+    The model only sees entity IDs and names otherwise, so it cannot tell a
+    count sensor (0/1/2) from a severity string, or know a select's
+    options. Returns "" when there is nothing useful to say.
+    """
+    state = hass.states.get(entity_id)
+    if state is None:
+        return ""
+    domain = entity_id.split(".", 1)[0]
+    parts: list[str] = []
+    if domain not in _TIMESTAMP_STATE_DOMAINS:
+        value = str(state.state)
+        if len(value) > _MAX_STATE_CHARS:
+            value = value[: _MAX_STATE_CHARS - 1] + "…"
+        unit = state.attributes.get("unit_of_measurement")
+        parts.append(f"state: {value}" + (f" {unit}" if unit else ""))
+    device_class = state.attributes.get("device_class")
+    if device_class:
+        parts.append(f"device_class: {device_class}")
+    for attr in _DOMAIN_HINT_ATTRS.get(domain, ()):
+        value = state.attributes.get(attr)
+        if value is not None and value != []:
+            parts.append(f"{attr}: {_format_hint_value(value)}")
+    return ", ".join(parts)
+
+
+def inventory_lines(
+    hass: HomeAssistant, inventory: list[tuple[str, str]]
+) -> list[str]:
+    """Prompt lines for an entity inventory, each with its state hint."""
+    lines: list[str] = []
+    for entity_id, name in inventory:
+        line = f"- {entity_id}" + (f" ({name})" if name else "")
+        hint = entity_hint(hass, entity_id)
+        if hint:
+            line += f" — {hint}"
+        lines.append(line)
+    return lines
+
+
 def automation_log_errors(
     hass: HomeAssistant, info: AutomationInfo, limit: int = 5
 ) -> list[str]:
