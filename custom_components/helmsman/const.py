@@ -26,6 +26,12 @@ ATTR_AUTOMATIONS_AUDITED = "automations_audited"
 ATTR_SUGGESTIONS = "suggestions"
 ATTR_LAST_REVIEW = "last_review"
 
+# Grace period after homeassistant_started before the boot-time audit.
+# "Started" fires once every integration's setup has returned, but MQTT,
+# ESPHome, cloud and Zigbee devices keep connecting for a while after
+# that — auditing immediately flags their entities as unavailable.
+STARTUP_SETTLE_S = 180
+
 MAX_FINDINGS_IN_ATTRIBUTES = 50
 MAX_SUGGESTIONS_IN_ATTRIBUTES = 20
 

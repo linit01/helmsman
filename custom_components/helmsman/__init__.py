@@ -13,13 +13,15 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
 
 from .const import (
     DOMAIN,
     PLATFORMS,
+    STARTUP_SETTLE_S,
     SERVICE_DRAFT_AUTOMATION,
     SERVICE_REVIEW_AUTOMATION,
     SERVICE_RUN_AUDIT,
@@ -59,13 +61,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: HelmsmanConfigEntry) -> 
     else:
         # Auditing mid-boot races integrations that are still loading —
         # their entities have no states yet and get mass-flagged as
-        # missing. Wait until HA has fully started.
-        async def _audit_after_start(_event) -> None:
+        # missing. Wait until HA has fully started, then give devices
+        # that connect asynchronously (MQTT, ESPHome, cloud) time to
+        # come online before the first audit.
+        async def _audit_after_settle(_now) -> None:
             await coordinator.async_refresh()
+
+        @callback
+        def _schedule_settled_audit(_event) -> None:
+            _LOGGER.debug(
+                "Home Assistant started; first audit in %ds", STARTUP_SETTLE_S
+            )
+            entry.async_on_unload(
+                async_call_later(hass, STARTUP_SETTLE_S, _audit_after_settle)
+            )
 
         entry.async_on_unload(
             hass.bus.async_listen_once(
-                EVENT_HOMEASSISTANT_STARTED, _audit_after_start
+                EVENT_HOMEASSISTANT_STARTED, _schedule_settled_audit
             )
         )
 
