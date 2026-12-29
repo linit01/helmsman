@@ -1,9 +1,10 @@
 """Apply approved suggestions and manage config snapshots (MVP-3).
 
-Writes go through automations.yaml — the same file Home Assistant's own
-automation editor manages — and only after the current config has been
-snapshotted to integration storage. Every write is triggered by an
-explicit user approval in the panel; nothing here runs autonomously.
+Helmsman never writes automations.yaml itself. After an explicit approval
+the backend snapshots the current config to integration storage and hands
+the new one to the panel, which saves it through the config API that Home
+Assistant's own automation editor uses (validation, locking and reload
+included). This module only reads the file, to take the snapshot.
 """
 
 from __future__ import annotations
@@ -11,16 +12,21 @@ from __future__ import annotations
 import logging
 import os
 import re
-import tempfile
 from datetime import timedelta
-from typing import Any
-from uuid import uuid4
+from typing import Any, TypedDict
 
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-from homeassistant.util.yaml import dump as yaml_dump, load_yaml
+from homeassistant.util.yaml import load_yaml
 
 from .const import DOMAIN, MAX_SNAPSHOTS_PER_AUTOMATION
 
@@ -29,6 +35,14 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_KEY = f"{DOMAIN}_snapshots"
 STORAGE_VERSION = 1
 AUTOMATIONS_YAML = "automations.yaml"
+AUTOMATION_DOMAIN = "automation"
+
+
+class PreparedSave(TypedDict):
+    """What the panel posts to the automation config API."""
+
+    automation_id: str
+    config: dict
 
 
 class SnapshotStore:
@@ -48,13 +62,20 @@ class SnapshotStore:
     async def async_add(
         self, entity_id: str, config: dict, reason: str
     ) -> None:
-        """Push a snapshot for an automation, newest first, capped."""
+        """Push a snapshot for an automation, newest first, capped.
+
+        The save that follows can still fail in the panel. A retry then
+        snapshots the same config again; replace it instead of letting
+        duplicates push real history out.
+        """
         entry = {
             "saved_at": dt_util.utcnow().isoformat(),
             "reason": reason,
             "config": config,
         }
         history: list = self._data["snapshots"].setdefault(entity_id, [])
+        if history and history[0]["config"] == config:
+            del history[0]
         history.insert(0, entry)
         del history[MAX_SNAPSHOTS_PER_AUTOMATION:]
         await self._store.async_save(self._data)
@@ -91,23 +112,41 @@ class SnapshotStore:
         if changed:
             await self._store.async_save(self._data)
 
-    def latest(self, entity_id: str) -> dict | None:
-        """Most recent snapshot for an automation, or None."""
-        history = self._data["snapshots"].get(entity_id) or []
-        return history[0] if history else None
+    def latest(
+        self, entity_id: str, current: dict | None = None
+    ) -> dict | None:
+        """Most recent snapshot that differs from the current config.
 
-    def summaries(self) -> list[dict[str, Any]]:
-        """Per-automation snapshot summaries for the panel."""
-        return [
-            {
-                "automation": entity_id,
-                "count": len(history),
-                "latest_saved_at": history[0]["saved_at"],
-                "latest_reason": history[0]["reason"],
-            }
-            for entity_id, history in self._data["snapshots"].items()
-            if history
-        ]
+        The newest snapshot equals the current config when a save failed
+        after its snapshot was taken; restoring that would do nothing.
+        """
+        return next(
+            (
+                entry
+                for entry in self._data["snapshots"].get(entity_id) or []
+                if entry["config"] != current
+            ),
+            None,
+        )
+
+    def summaries(
+        self, current_configs: dict[str, dict | None]
+    ) -> list[dict[str, Any]]:
+        """Per-automation summaries of what the panel can roll back to."""
+        result = []
+        for entity_id, history in self._data["snapshots"].items():
+            entry = self.latest(entity_id, current_configs.get(entity_id))
+            if entry is None:
+                continue
+            result.append(
+                {
+                    "automation": entity_id,
+                    "count": len(history),
+                    "latest_saved_at": entry["saved_at"],
+                    "latest_reason": entry["reason"],
+                }
+            )
+        return result
 
 
 def _read_automations(path: str) -> list[dict]:
@@ -125,61 +164,57 @@ def _read_automations(path: str) -> list[dict]:
     return content
 
 
-def _write_automations(path: str, items: list[dict]) -> None:
-    """Atomically write automations.yaml (executor)."""
-    dirname = os.path.dirname(path) or "."
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=".helmsman_", suffix=".yaml", dir=dirname
+async def _async_current_config(
+    hass: HomeAssistant, automation_id: str
+) -> dict:
+    """Return the stored config of one editor-managed automation.
+
+    The config API appends an automation whose id it does not find, and it
+    compares ids as strings. Refusing here keeps package/include-managed
+    automations (and unquoted numeric ids) from being duplicated.
+    """
+    path = hass.config.path(AUTOMATIONS_YAML)
+    items = await hass.async_add_executor_job(_read_automations, path)
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        stored_id = item.get("id")
+        if stored_id == automation_id:
+            return dict(item)
+        if stored_id is not None and str(stored_id) == automation_id:
+            raise HomeAssistantError(
+                f"Automation id {automation_id} is not quoted in "
+                f"{AUTOMATIONS_YAML}, so the automation editor cannot update "
+                "it. Put the id in quotes and reload automations first"
+            )
+    raise HomeAssistantError(
+        f"Automation id {automation_id} is not in {AUTOMATIONS_YAML}; "
+        "Helmsman cannot apply changes to package/include-managed "
+        "automations yet"
     )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(yaml_dump(items))
-        # mkstemp files are 0600; keep the original file's permissions.
-        os.chmod(tmp_path, os.stat(path).st_mode & 0o7777)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
 
 
-async def async_apply_config(
+async def async_prepare_config(
     hass: HomeAssistant,
     snapshots: SnapshotStore,
     entity_id: str,
     automation_id: str,
     new_config: dict,
     reason: str,
-) -> None:
-    """Snapshot the current config, write the new one, reload automations."""
-    path = hass.config.path(AUTOMATIONS_YAML)
-    items = await hass.async_add_executor_job(_read_automations, path)
+) -> PreparedSave:
+    """Snapshot the current config and return the one the panel must save."""
+    automation_id = str(automation_id)
+    current = await _async_current_config(hass, automation_id)
+    await snapshots.async_add(entity_id, current, reason)
+    return _prepared(automation_id, new_config)
 
-    index = next(
-        (
-            i
-            for i, item in enumerate(items)
-            if isinstance(item, dict)
-            and str(item.get("id")) == str(automation_id)
-        ),
-        None,
-    )
-    if index is None:
-        raise HomeAssistantError(
-            f"Automation id {automation_id} is not in {AUTOMATIONS_YAML}; "
-            "Helmsman cannot apply changes to package/include-managed "
-            "automations yet"
-        )
 
-    await snapshots.async_add(entity_id, dict(items[index]), reason)
-
-    replacement = dict(new_config)
-    replacement["id"] = str(automation_id)
-    items[index] = replacement
-
-    await hass.async_add_executor_job(_write_automations, path, items)
-    await hass.services.async_call("automation", "reload", blocking=True)
-    _LOGGER.info("Applied %s change to %s (id %s)", reason, entity_id, automation_id)
+def _prepared(automation_id: str, config: dict) -> PreparedSave:
+    """Build the payload for the panel's config API call."""
+    return {
+        "automation_id": automation_id,
+        "config": {**config, "id": automation_id},
+    }
 
 
 def _replace_entity_strings(node: Any, mapping: dict[str, str]) -> Any:
@@ -203,87 +238,31 @@ def _replace_entity_strings(node: Any, mapping: dict[str, str]) -> Any:
     return node
 
 
-async def async_replace_entities(
+async def async_prepare_replace(
     hass: HomeAssistant,
     snapshots: SnapshotStore,
     entity_id: str,
     automation_id: str,
     replacements: dict[str, str],
-) -> None:
+) -> PreparedSave:
     """Swap entity references in one automation (user-chosen mapping)."""
     if not replacements:
         raise HomeAssistantError("No replacements given")
-    path = hass.config.path(AUTOMATIONS_YAML)
-    items = await hass.async_add_executor_job(_read_automations, path)
-    index = next(
-        (
-            i
-            for i, item in enumerate(items)
-            if isinstance(item, dict)
-            and str(item.get("id")) == str(automation_id)
-        ),
-        None,
-    )
-    if index is None:
-        raise HomeAssistantError(
-            f"Automation id {automation_id} is not in {AUTOMATIONS_YAML}"
-        )
-    new_config = _replace_entity_strings(dict(items[index]), replacements)
-    await async_apply_config(
+    current = await _async_current_config(hass, str(automation_id))
+    return await async_prepare_config(
         hass,
         snapshots,
         entity_id,
         automation_id,
-        new_config,
+        _replace_entity_strings(current, replacements),
         "replace_entities",
     )
 
 
-async def async_create_automation(
-    hass: HomeAssistant, config: dict, disabled: bool = True
-) -> str:
-    """Append a new automation to automations.yaml and reload.
-
-    Returns the entity_id of the new automation. New automations are
-    turned off right after creation (disabled=True) so the user reviews
-    live behavior on their own schedule.
-    """
-    path = hass.config.path(AUTOMATIONS_YAML)
-    items = await hass.async_add_executor_job(_read_automations, path)
-
-    new_id = uuid4().hex
-    new_item = dict(config)
-    new_item["id"] = new_id
-    items.append(new_item)
-
-    await hass.async_add_executor_job(_write_automations, path, items)
-    await hass.services.async_call("automation", "reload", blocking=True)
-
-    entity_id = next(
-        (
-            state.entity_id
-            for state in hass.states.async_all("automation")
-            if state.attributes.get("id") == new_id
-        ),
-        None,
-    )
-    if entity_id is None:
-        raise HomeAssistantError(
-            "Automation was written but did not appear after reload; "
-            f"check {AUTOMATIONS_YAML} and the Home Assistant log"
-        )
-    if disabled:
-        await hass.services.async_call(
-            "automation", "turn_off", {"entity_id": entity_id}, blocking=True
-        )
-    _LOGGER.info("Created automation %s (id %s, disabled=%s)", entity_id, new_id, disabled)
-    return entity_id
-
-
-async def async_rollback(
+async def async_prepare_rollback(
     hass: HomeAssistant, snapshots: SnapshotStore, entity_id: str
-) -> None:
-    """Restore the most recent snapshot for an automation.
+) -> PreparedSave:
+    """Return the most recent snapshot that differs from the live config.
 
     The config being replaced is snapshotted first, so a second rollback
     rolls forward again — nothing is ever lost.
@@ -291,12 +270,93 @@ async def async_rollback(
     snapshot = snapshots.latest(entity_id)
     if snapshot is None:
         raise HomeAssistantError(f"No snapshot stored for {entity_id}")
-    config = snapshot["config"]
-    automation_id = config.get("id")
+    automation_id = snapshot["config"].get("id")
     if not automation_id:
         raise HomeAssistantError(
             f"Snapshot for {entity_id} has no automation id; cannot restore"
         )
-    await async_apply_config(
-        hass, snapshots, entity_id, automation_id, config, "rollback"
+    current = await _async_current_config(hass, str(automation_id))
+    snapshot = snapshots.latest(entity_id, current)
+    if snapshot is None:
+        raise HomeAssistantError(
+            f"{entity_id} already matches its stored snapshot"
+        )
+    return await async_prepare_config(
+        hass,
+        snapshots,
+        entity_id,
+        automation_id,
+        snapshot["config"],
+        "rollback",
+    )
+
+
+def prepare_new_automation(automation_id: str, config: dict) -> PreparedSave:
+    """Return a new automation for the panel to save."""
+    return _prepared(automation_id, config)
+
+
+@callback
+def async_disable_on_arrival(
+    hass: HomeAssistant, automation_id: str
+) -> CALLBACK_TYPE:
+    """Turn a new automation off as soon as Home Assistant adds it.
+
+    The panel does the saving, so it may be closed or lose its connection
+    before it can report back. The automation must end up disabled anyway.
+    Returns a function that cancels the watch.
+    """
+
+    @callback
+    def _is_new_automation(event_data: EventStateChangedData) -> bool:
+        new_state = event_data["new_state"]
+        return (
+            event_data["old_state"] is None
+            and new_state is not None
+            and new_state.domain == AUTOMATION_DOMAIN
+            and new_state.attributes.get("id") == automation_id
+        )
+
+    @callback
+    def _turn_off(event: Event[EventStateChangedData]) -> None:
+        cancel()
+        hass.async_create_task(
+            hass.services.async_call(
+                AUTOMATION_DOMAIN,
+                "turn_off",
+                {"entity_id": event.data["entity_id"]},
+            )
+        )
+
+    unsub: CALLBACK_TYPE | None = hass.bus.async_listen(
+        EVENT_STATE_CHANGED, _turn_off, event_filter=_is_new_automation
+    )
+
+    @callback
+    def cancel() -> None:
+        nonlocal unsub
+        if unsub is not None:
+            unsub()
+            unsub = None
+
+    return cancel
+
+
+async def async_finish_save(hass: HomeAssistant, automation_id: str) -> str:
+    """Wait until a saved automation is live; return its entity_id.
+
+    The config API answers before its own reload has run. Reloading this
+    one automation again is a no-op when that reload already happened.
+    """
+    await hass.services.async_call(
+        AUTOMATION_DOMAIN, "reload", {"id": automation_id}, blocking=True
+    )
+    for state in hass.states.async_all(AUTOMATION_DOMAIN):
+        if state.attributes.get("id") == automation_id:
+            _LOGGER.info("Saved %s (id %s)", state.entity_id, automation_id)
+            return state.entity_id
+    raise HomeAssistantError(
+        "The automation was saved but did not appear after the reload; "
+        f"check that configuration.yaml includes {AUTOMATIONS_YAML}, and "
+        "the Home Assistant log"
     )

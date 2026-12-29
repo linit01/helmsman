@@ -75,7 +75,7 @@ The decisive requirement is **direct integration with audit of existing automati
 - **Validation gate:** every proposed YAML must pass HA's automation config validation before becoming a suggestion.
 - **Approval UI:** sidebar panel listing findings with side-by-side YAML diff → Approve / Dismiss / Edit.
 - **New-automation suggester:** two inputs — a natural-language "describe it" box and proactive suggestions from unlinked entity/device/area patterns — both producing draft automations that pass the same validation gate and approval UI before creation; new automations are created disabled by default.
-- **Apply + rollback:** on approve, snapshot current config to integration storage, write via the automation config API (auto-reload), keep last N versions for one-click revert.
+- **Apply + rollback:** on approve, snapshot current config to integration storage, write via the automation config API (auto-reload), keep last N versions for one-click revert. The backend stores the snapshot and returns the config; the admin-only panel posts it to `config/automation/config/{id}`. Up to 0.13.5 the backend rewrote `automations.yaml` directly, which bypassed the editor's lock; 0.14.0 brought the code in line with this decision.
 
 ## Consequences
 

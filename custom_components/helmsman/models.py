@@ -84,7 +84,7 @@ class Suggestion:
     created_at: datetime
 
     def as_dict(self) -> dict[str, str]:
-        """Compact representation for sensor attributes."""
+        """Full representation for the admin-only panel."""
         return {
             "automation": self.automation_entity_id,
             "alias": self.alias,
@@ -93,6 +93,19 @@ class Suggestion:
             "improved_yaml": self.improved_yaml,
             "model": self.model,
             "created_at": self.created_at.isoformat(),
+        }
+
+    def as_attributes(self) -> dict[str, str]:
+        """Representation for sensor attributes.
+
+        Every signed-in user can read attributes, while Home Assistant
+        only shows automation configs to admins. Keep the config, and the
+        explanation that may quote from it, out of here.
+        """
+        return {
+            "automation": self.automation_entity_id,
+            "alias": self.alias,
+            "summary": self.summary,
         }
 
 

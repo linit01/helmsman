@@ -117,7 +117,7 @@ class HelmsmanSuggestionsSensor(
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Expose suggestion details for dashboards and MVP-3's panel."""
+        """Expose which automations have a suggestion, without its config."""
         suggestions = list(self.coordinator.suggestions.values())
         return {
             "model": (
@@ -129,7 +129,7 @@ class HelmsmanSuggestionsSensor(
                 else None
             ),
             ATTR_SUGGESTIONS: [
-                s.as_dict()
+                s.as_attributes()
                 for s in suggestions[:MAX_SUGGESTIONS_IN_ATTRIBUTES]
             ],
         }

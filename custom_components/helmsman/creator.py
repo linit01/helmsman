@@ -424,25 +424,18 @@ async def draft_automation(
                         "failed Home Assistant config validation: "
                         f"{validation_error}"
                     )
-                    # WARNING so the payload reaches the panel's log
-                    # viewer — same forensics as review rejections.
-                    _LOGGER.warning(
-                        "Rejected draft payload for %r: %s",
-                        description,
-                        json.dumps(config)[:1500],
-                    )
+                    # Never log the config: it can hold alarm codes,
+                    # lock codes and webhook IDs.
+                    _LOGGER.warning("Rejected draft: %s", validation_error)
                 elif lint_problem is not None:
                     # Passes HA validation but a state trigger can never
                     # match ("to: not '0'") — the automation would load
                     # clean and silently never fire. Reject to drive a
-                    # self-correction round; log the payload like a
-                    # validation rejection so it reaches the panel log.
+                    # self-correction round.
                     problem = lint_problem
                     _LOGGER.warning(
-                        "Rejected draft payload (never-matching trigger) "
-                        "for %r: %s",
-                        description,
-                        json.dumps(config)[:1500],
+                        "Rejected draft (never-matching trigger): %s",
+                        lint_problem,
                     )
                 else:
                     # Well-formed and real — now check it actually does

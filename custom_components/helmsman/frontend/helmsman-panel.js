@@ -229,6 +229,32 @@ class HelmsmanPanel extends HTMLElement {
     await this._refresh();
   }
 
+  /* Approved changes are saved the way HA's automation editor does it: the
+     backend snapshots and returns the config, we post it to the config API
+     (validation, locking, reload), then the backend finishes up. */
+  async _save(type, data, confirmText) {
+    if (!window.confirm(confirmText)) return;
+    this._busy = true;
+    this._render();
+    let saved = false;
+    try {
+      const { automation_id, config } = await this._hass.callWS({ type, ...data });
+      await this._hass.callApi(
+        "POST", `config/automation/config/${encodeURIComponent(automation_id)}`, config);
+      saved = true;
+      await this._hass.callWS({ type: "helmsman/saved", automation_id });
+      this._error = null;
+    } catch (err) {
+      // callApi rejects with { error, status_code, body }, callWS with { message }.
+      const detail = (err && ((err.body && err.body.message) || err.message || err.error)) || "unknown error";
+      this._error = saved
+        ? `The change was saved, but Helmsman could not finish up: ${detail}`
+        : `Not saved: ${detail}`;
+    }
+    this._busy = false;
+    await this._refresh();
+  }
+
   async _draft(description, source) {
     if (!description || !description.trim()) return;
     this._drafting = true;
@@ -562,17 +588,17 @@ class HelmsmanPanel extends HTMLElement {
         else if (action === "review") this._call("helmsman/review");
         else if (action === "dismiss") this._call("helmsman/dismiss", { entity_id: entity });
         else if (action === "apply")
-          this._call("helmsman/apply", { entity_id: entity },
+          this._save("helmsman/prepare_apply", { entity_id: entity },
             `Apply the proposed change to ${entity}?\n\nThe current config is snapshotted first and automations reload immediately.`);
         else if (action === "rollback")
-          this._call("helmsman/rollback", { entity_id: entity },
+          this._save("helmsman/prepare_rollback", { entity_id: entity },
             btn.dataset.reason === "rollback"
               ? `Undo the roll back of ${entity}?\n\nThis re-applies the change you previously rolled back. Nothing is lost either way — the last 10 versions are kept.`
               : `Restore the most recent snapshot of ${entity}?\n\nThe current config is snapshotted first, so this can itself be undone.`);
         else if (action === "draft") this._draft(this._describeValue, "describe");
         else if (action === "draft_opp") this._draft(btn.dataset.desc, "opportunity");
         else if (action === "create_draft")
-          this._call("helmsman/create_draft", { draft_id: btn.dataset.id },
+          this._save("helmsman/prepare_create", { draft_id: btn.dataset.id },
             "Create this automation?\n\nIt starts disabled — enable it from the automations page when you're ready.");
         else if (action === "dismiss_draft")
           this._call("helmsman/dismiss_draft", { draft_id: btn.dataset.id });
@@ -592,7 +618,7 @@ class HelmsmanPanel extends HTMLElement {
           }
           const summary = Object.entries(replacements)
             .map(([o, n]) => `${o} → ${n}`).join("\n");
-          this._call("helmsman/replace_entities",
+          this._save("helmsman/prepare_replace",
             { entity_id: entity, replacements },
             `Replace in ${entity}?\n\n${summary}\n\nThe current config is snapshotted first.`);
         }

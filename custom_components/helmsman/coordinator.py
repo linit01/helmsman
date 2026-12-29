@@ -4,7 +4,8 @@ Runs the collector + rules pass on a schedule (or on demand via the
 helmsman.run_audit service) and syncs ERROR/WARNING findings to the
 Repairs issue registry. When an Ollama URL is configured, a background
 LLM review pass follows each audit and proposes improvements for flagged
-automations. Strictly read-only with respect to automations.
+automations. Approved changes are prepared here and saved by the panel
+through Home Assistant's automation config API.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -26,11 +27,14 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import dump as yaml_dump
 
 from .applier import (
+    PreparedSave,
     SnapshotStore,
-    async_apply_config,
-    async_create_automation,
-    async_replace_entities,
-    async_rollback,
+    async_disable_on_arrival,
+    async_finish_save,
+    async_prepare_config,
+    async_prepare_replace,
+    async_prepare_rollback,
+    prepare_new_automation,
 )
 from .collector import automation_log_errors, collect_automations
 from .creator import BENCHMARK_FIXTURES, draft_automation, probe_draft_quality
@@ -138,6 +142,8 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
         self._review_lock = asyncio.Lock()
         self.snapshots = SnapshotStore(hass)
         self.drafts: dict[str, Draft] = {}
+        self._disable_watches: dict[str, CALLBACK_TYPE] = {}
+        entry.async_on_unload(self._cancel_disable_watches)
         self.opportunities: list[dict] = []
         self.stranded: list[dict] = []
         self.dismissed = DismissStore(hass)
@@ -650,9 +656,9 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
                 created_at=dt_util.utcnow(),
             )
 
-    async def async_replace_entities(
+    async def async_prepare_replace(
         self, entity_id: str, replacements: dict[str, str]
-    ) -> None:
+    ) -> PreparedSave:
         """User-chosen entity swap for a stranded automation."""
         automations = collect_automations(self.hass)
         info = next(
@@ -667,16 +673,13 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
                 raise HomeAssistantError(
                     f"Replacement entity {new} does not exist"
                 )
-        await async_replace_entities(
+        return await async_prepare_replace(
             self.hass,
             self.snapshots,
             entity_id,
             info.automation_id,
             replacements,
         )
-        self.suggestions.pop(entity_id, None)
-        self.async_update_listeners()
-        await self.async_run_manual_audit()
 
     async def async_disable_automation(self, entity_id: str) -> None:
         """Turn a stranded automation off (reversible in the HA UI)."""
@@ -945,8 +948,8 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
             self.entry, options=options
         )
 
-    async def async_apply_suggestion(self, entity_id: str) -> None:
-        """Apply an approved suggestion: snapshot, write, reload, re-audit."""
+    async def async_prepare_suggestion(self, entity_id: str) -> PreparedSave:
+        """Snapshot the current config; return the approved one to save."""
         suggestion = self.suggestions.get(entity_id)
         if suggestion is None:
             raise HomeAssistantError(f"No suggestion held for {entity_id}")
@@ -956,7 +959,7 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
                 f"{entity_id} has no automation id; only automations "
                 "managed via automations.yaml can be modified"
             )
-        await async_apply_config(
+        return await async_prepare_config(
             self.hass,
             self.snapshots,
             entity_id,
@@ -964,9 +967,27 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
             suggestion.improved_config,
             "apply_suggestion",
         )
-        del self.suggestions[entity_id]
+
+    async def async_saved(self, automation_id: str) -> str:
+        """Finish a save the panel made through the config API.
+
+        Suggestions and drafts are only dropped here, so they are still
+        held when the save itself failed.
+        """
+        entity_id = await async_finish_save(self.hass, automation_id)
+        if automation_id in self.drafts:
+            await self.hass.services.async_call(
+                "automation",
+                "turn_off",
+                {"entity_id": entity_id},
+                blocking=True,
+            )
+            self.drafts.pop(automation_id, None)
+            self._cancel_disable_watch(automation_id)
+        self.suggestions.pop(entity_id, None)
         self.async_update_listeners()
         await self.async_run_manual_audit()
+        return entity_id
 
     def async_dismiss_suggestion(self, entity_id: str) -> None:
         """Drop a suggestion without applying it."""
@@ -975,12 +996,11 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
         del self.suggestions[entity_id]
         self.async_update_listeners()
 
-    async def async_rollback_automation(self, entity_id: str) -> None:
-        """Restore the most recent snapshot for an automation."""
-        await async_rollback(self.hass, self.snapshots, entity_id)
-        self.suggestions.pop(entity_id, None)
-        self.async_update_listeners()
-        await self.async_run_manual_audit()
+    async def async_prepare_rollback(self, entity_id: str) -> PreparedSave:
+        """Return the snapshot to restore for an automation."""
+        return await async_prepare_rollback(
+            self.hass, self.snapshots, entity_id
+        )
 
     async def async_draft(self, description: str, source: str) -> Draft:
         """Draft a new automation from a plain-language description."""
@@ -1004,24 +1024,38 @@ class HelmsmanCoordinator(DataUpdateCoordinator[AuditReport]):
         self.async_update_listeners()
         return draft
 
-    async def async_create_draft(self, draft_id: str) -> str:
-        """Create an approved draft as a real (disabled) automation."""
+    @callback
+    def async_prepare_draft(self, draft_id: str) -> PreparedSave:
+        """Return an approved draft to save as a new automation.
+
+        The draft id becomes the automation id, so retrying after a lost
+        response updates the same automation instead of adding a second.
+        """
         draft = self.drafts.get(draft_id)
         if draft is None:
             raise HomeAssistantError("That draft is no longer held")
-        entity_id = await async_create_automation(
-            self.hass, draft.config, disabled=True
+        self._cancel_disable_watch(draft_id)
+        self._disable_watches[draft_id] = async_disable_on_arrival(
+            self.hass, draft_id
         )
-        del self.drafts[draft_id]
-        self.async_update_listeners()
-        await self.async_run_manual_audit()
-        return entity_id
+        return prepare_new_automation(draft_id, draft.config)
+
+    @callback
+    def _cancel_disable_watch(self, draft_id: str) -> None:
+        if cancel := self._disable_watches.pop(draft_id, None):
+            cancel()
+
+    @callback
+    def _cancel_disable_watches(self) -> None:
+        for draft_id in list(self._disable_watches):
+            self._cancel_disable_watch(draft_id)
 
     def async_dismiss_draft(self, draft_id: str) -> None:
         """Drop a draft without creating it."""
         if draft_id not in self.drafts:
             raise HomeAssistantError("That draft is no longer held")
         del self.drafts[draft_id]
+        self._cancel_disable_watch(draft_id)
         self.async_update_listeners()
 
     async def async_dismiss_opportunity(self, key: str) -> None:

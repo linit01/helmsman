@@ -6,7 +6,7 @@
 
 ## Status
 
-All four planned milestones are implemented; later releases add deterministic fixes and harden the AI pipeline based on real-world use. Writes happen **only** on explicit approval in the panel, always behind a config snapshot, and only to `automations.yaml`.
+All four planned milestones are implemented; later releases add deterministic fixes and harden the AI pipeline based on real-world use. Changes happen **only** on explicit approval in the panel, and changes to an existing automation are always behind a config snapshot. Helmsman never writes your YAML files itself: the panel saves through the same config API as Home Assistant's automation editor, which validates the config, locks the file and reloads the automation.
 
 | Milestone | Scope | Status |
 |-----------|-------|--------|
@@ -18,6 +18,7 @@ All four planned milestones are implemented; later releases add deterministic fi
 | 0.6.x–0.9.x | Self-correcting reviews and drafts (rejections fed back to the model), stranded-automation tools (replace / rewrite / disable), deterministic (no-AI) fixes for deprecated syntax, findings moved from Repairs into the panel | Done |
 | 0.10.x–0.12.x | Unloaded vs missing entities told apart, fidelity gate (drafts must implement the whole request), benchmark on fixed sample requests, disabled automations left alone | Done |
 | 0.13.x | Entity states in the model's inventory, `numeric_state` unavailable guard, review decline reasons, boot audit waits for devices to settle | Done |
+| 0.14.x | Changes saved through Home Assistant's automation config API; automation configs kept out of sensor attributes and logs | Done |
 
 Updates ship as [GitHub releases](https://github.com/linit01/helmsman/releases); the Marketplace (HACS on Home Assistant before 2026.11) surfaces them as standard update entities in **Settings → Updates**, with the release notes shown in the update dialog.
 
@@ -104,12 +105,12 @@ Since Home Assistant 2026.3, custom integrations ship their own brand icons: the
 - Audits run automatically on the configured interval, and once about 3 minutes after Home Assistant starts (so devices that connect late aren't flagged as unavailable).
 - Run one on demand: **Developer Tools → Actions → `helmsman.run_audit`**.
 - Findings: the panel's **Needs attention** section (errors/warnings) and Findings table, plus `sensor.helmsman_findings` (counts in state, details in attributes).
-- With Ollama configured, automations flagged with errors/warnings are reviewed in the background after each **scheduled** audit (up to 10 per pass). Startup and manual audits (panel button, run_audit service) are rules-only — automatic reviews follow the schedule; start one yourself with Review flagged whenever you like. Proposals appear on `sensor.helmsman_suggestions` — the proposed YAML is in the attributes.
+- With Ollama configured, automations flagged with errors/warnings are reviewed in the background after each **scheduled** audit (up to 10 per pass). Startup and manual audits (panel button, run_audit service) are rules-only — automatic reviews follow the schedule; start one yourself with Review flagged whenever you like. Proposals appear in the admin-only panel, with the YAML as a diff. `sensor.helmsman_suggestions` holds the count, plus each automation's entity ID, alias and a one-line summary; the YAML is left out because every signed-in user can read sensor attributes, and automations can hold alarm codes or webhook IDs.
 - Review any single automation on demand: **Developer Tools → Actions → `helmsman.review_automation`** with the automation selected, or leave it empty to review all flagged ones. Reviews run in the background: the panel shows a progress banner (N/M automations), and a **Last review details** table records the outcome for every automation — no changes suggested, rejected by a gate (with the reason), suggestion held, or skipped.
 - **Timeouts are self-tuning.** A quick probe measures the model's real speed (Ollama reports token timings), and each automation's time budget is predicted from its config size at that speed. Automations predicted to take over 10 minutes are skipped with a note quoting the prediction — a faster server or model includes them again automatically. Nothing to configure.
-- **Helmsman panel** (sidebar, admin-only): suggestions as side-by-side diffs with Approve/Dismiss, the findings table, and per-automation snapshots with Roll back. Applying reloads automations immediately.
-- Only automations with an `id` in `automations.yaml` (i.e. everything the UI editor manages) can be applied to; package/include-managed YAML is detected and refused.
-- **New automation** (panel, top section): type what should happen in plain language and hit **Draft it**. The draft — same three validation gates as review suggestions — appears as a card with summary, explanation, and YAML. **Create automation** writes it disabled; enable it from the automations page when ready. Also scriptable via `helmsman.draft_automation`.
+- **Helmsman panel** (sidebar, admin-only): suggestions as side-by-side diffs with Approve/Dismiss, the findings table, and per-automation snapshots with Roll back. Approving saves through Home Assistant's automation config API, which reloads the automation immediately.
+- Only automations with an `id` in `automations.yaml` (i.e. everything the UI editor manages) can be applied to; package/include-managed YAML is detected and refused. Helmsman reads that file to take the snapshot, but does not write it.
+- **New automation** (panel, top section): type what should happen in plain language and hit **Draft it**. The draft — same three validation gates as review suggestions — appears as a card with summary, explanation, and YAML. **Create automation** saves it through the same config API and turns it off as soon as it is added; enable it from the automations page when ready. Also scriptable via `helmsman.draft_automation`.
   - The model sees each candidate entity's **current state** (plus unit, device class, or a select's options), so it can tell a count sensor (`0`, `1`, …) from a text state and use a numeric threshold instead of guessing a word.
   - Drafts with a `numeric_state` trigger get an extra condition that ignores runs where the sensor is coming back from `unavailable`/`unknown` — otherwise a sensor blipping `0 → unavailable → 0` fires the automation by mistake.
 - **Helmsman noticed**: after each audit, a registry scan flags motion sensors that share an area with lights but aren't referenced by any automation. Motion sensors that belong to camera devices are labeled *camera motion* and sorted after standalone sensors — still offered (camera-driven outdoor lighting is a real pattern), just not ahead of dedicated PIRs. **Draft it** feeds the suggested wording through the same draft pipeline; **Dismiss** is remembered permanently.
@@ -126,7 +127,7 @@ A rejected proposal is not the end: Helmsman feeds the exact rejection back to t
 2. References only entities that exist (or that the original automation already referenced) — no invented entity IDs.
 3. Passes the same config validation Home Assistant's automation editor uses.
 
-Rejections aren't silent: the reason (including HA's validation error text) appears in the panel's Last review details table or the draft error banner. Resolved findings clear from Needs attention automatically on the next audit.
+Rejections aren't silent: the reason (including HA's validation error text) appears in the panel's Last review details table or the draft error banner. The log gets the reason too, never the rejected config. Resolved findings clear from Needs attention automatically on the next audit.
 
 ## Development notes
 

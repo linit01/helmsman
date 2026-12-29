@@ -1,8 +1,8 @@
 """WebSocket API backing the Helmsman panel (MVP-3).
 
-All commands are admin-only. Apply/rollback are the only paths in the
-integration that write to automations, and both go through the snapshot
-store in applier.py.
+All commands are admin-only. The prepare_* commands store a snapshot where
+there is something to roll back to and return a config. The panel saves it
+through Home Assistant's automation config API, then sends helmsman/saved.
 """
 
 from __future__ import annotations
@@ -36,17 +36,18 @@ def async_register_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_report)
     websocket_api.async_register_command(hass, ws_run_audit)
     websocket_api.async_register_command(hass, ws_review)
-    websocket_api.async_register_command(hass, ws_apply)
+    websocket_api.async_register_command(hass, ws_prepare_apply)
     websocket_api.async_register_command(hass, ws_dismiss)
-    websocket_api.async_register_command(hass, ws_rollback)
+    websocket_api.async_register_command(hass, ws_prepare_rollback)
     websocket_api.async_register_command(hass, ws_draft)
-    websocket_api.async_register_command(hass, ws_create_draft)
+    websocket_api.async_register_command(hass, ws_prepare_create)
+    websocket_api.async_register_command(hass, ws_saved)
     websocket_api.async_register_command(hass, ws_dismiss_draft)
     websocket_api.async_register_command(hass, ws_dismiss_opportunity)
     websocket_api.async_register_command(hass, ws_benchmark)
     websocket_api.async_register_command(hass, ws_set_model)
     websocket_api.async_register_command(hass, ws_stop_review)
-    websocket_api.async_register_command(hass, ws_replace_entities)
+    websocket_api.async_register_command(hass, ws_prepare_replace)
     websocket_api.async_register_command(hass, ws_disable_automation)
     websocket_api.async_register_command(hass, ws_rewrite)
 
@@ -110,7 +111,9 @@ async def ws_report(
             "drafts": [d.as_dict() for d in coordinator.drafts.values()],
             "opportunities": coordinator.opportunities,
             "stranded": coordinator.stranded,
-            "snapshots": coordinator.snapshots.summaries(),
+            "snapshots": coordinator.snapshots.summaries(
+                {a.entity_id: a.raw_config for a in infos.values()}
+            ),
             "ollama_configured": bool(coordinator.ollama_url),
             "review_in_progress": coordinator.review_in_progress,
             "review_progress": coordinator.review_progress,
@@ -131,11 +134,13 @@ async def _guarded(
 ) -> None:
     """Run a coordinator action, translating errors for the panel."""
     try:
-        await coro
+        result = await coro
     except HomeAssistantError as err:
         connection.send_error(msg["id"], "helmsman_error", str(err))
         return
-    connection.send_result(msg["id"], {"ok": True})
+    connection.send_result(
+        msg["id"], {"ok": True} if result is None else result
+    )
 
 
 @websocket_api.require_admin
@@ -181,20 +186,20 @@ async def ws_review(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/apply",
+        vol.Required("type"): f"{DOMAIN}/prepare_apply",
         vol.Required("entity_id"): str,
     }
 )
 @websocket_api.async_response
-async def ws_apply(
+async def ws_prepare_apply(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Apply a held suggestion after user approval in the panel."""
+    """Prepare a held suggestion the user approved in the panel."""
     coordinator = _coordinator(hass)
     await _guarded(
-        connection, msg, coordinator.async_apply_suggestion(msg["entity_id"])
+        connection, msg, coordinator.async_prepare_suggestion(msg["entity_id"])
     )
 
 
@@ -224,20 +229,20 @@ async def ws_dismiss(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/rollback",
+        vol.Required("type"): f"{DOMAIN}/prepare_rollback",
         vol.Required("entity_id"): str,
     }
 )
 @websocket_api.async_response
-async def ws_rollback(
+async def ws_prepare_rollback(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Restore the most recent snapshot for an automation."""
+    """Prepare restoring the most recent snapshot for an automation."""
     coordinator = _coordinator(hass)
     await _guarded(
-        connection, msg, coordinator.async_rollback_automation(msg["entity_id"])
+        connection, msg, coordinator.async_prepare_rollback(msg["entity_id"])
     )
 
 
@@ -270,20 +275,43 @@ async def ws_draft(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/create_draft",
+        vol.Required("type"): f"{DOMAIN}/prepare_create",
         vol.Required("draft_id"): str,
     }
 )
 @websocket_api.async_response
-async def ws_create_draft(
+async def ws_prepare_create(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Create an approved draft as a real automation (disabled)."""
+    """Prepare an approved draft as a new automation (disabled)."""
     coordinator = _coordinator(hass)
     try:
-        entity_id = await coordinator.async_create_draft(msg["draft_id"])
+        prepared = coordinator.async_prepare_draft(msg["draft_id"])
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "helmsman_error", str(err))
+        return
+    connection.send_result(msg["id"], prepared)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/saved",
+        vol.Required("automation_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_saved(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Finish up after the panel saved a config through the config API."""
+    coordinator = _coordinator(hass)
+    try:
+        entity_id = await coordinator.async_saved(msg["automation_id"])
     except HomeAssistantError as err:
         connection.send_error(msg["id"], "helmsman_error", str(err))
         return
@@ -372,23 +400,23 @@ async def ws_stop_review(
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/replace_entities",
+        vol.Required("type"): f"{DOMAIN}/prepare_replace",
         vol.Required("entity_id"): str,
         vol.Required("replacements"): {str: str},
     }
 )
 @websocket_api.async_response
-async def ws_replace_entities(
+async def ws_prepare_replace(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Swap user-chosen replacement entities into a stranded automation."""
+    """Prepare a user-chosen entity swap for a stranded automation."""
     coordinator = _coordinator(hass)
     await _guarded(
         connection,
         msg,
-        coordinator.async_replace_entities(
+        coordinator.async_prepare_replace(
             msg["entity_id"], dict(msg["replacements"])
         ),
     )
