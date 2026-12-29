@@ -30,6 +30,12 @@ jobs:
           else
             pip install pytest-homeassistant-custom-component
           fi
+      # The harness patches habluetooth internals but does not pin it, so pip
+      # picks the newest release. Use the version this Home Assistant pins.
+      - name: Use Home Assistant's pinned Bluetooth library
+        run: |
+          constraints=$(python -c "from importlib.resources import files; print(files('homeassistant') / 'package_constraints.txt')")
+          pip install -c "$constraints" habluetooth
       - name: Show resolved Home Assistant version
         run: pip show homeassistant | head -2
       - name: Run contract tests
